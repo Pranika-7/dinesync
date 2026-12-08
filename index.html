@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>DineSync</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 20px auto; padding: 0 12px; color: #1e293b; }
+    .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; flex-wrap: wrap; }
+    .row:last-child { border-bottom: none; }
+    button, input, select { padding: 6px 10px; border-radius: 5px; border: 1px solid #94a3b8; }
+    button { background: #0f172a; color: #fff; border: none; cursor: pointer; }
+    button.red { background: #dc2626; }
+    button.green { background: #16a34a; }
+    button.amber { background: #d97706; }
+    button.sec { background: #e2e8f0; color: #0f172a; }
+    small { color: #64748b; }
+    #msg { padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; font-weight: 600; }
+    #msg:empty { display: none; }
+    .err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <h2>DineSync</h2>
+    <div id="userBar" class="hidden">
+      <strong id="welcomeText"></strong>
+      <button class="sec" onclick="logout()">Logout</button>
+    </div>
+  </div>
+
+  <div id="msg"></div>
+
+  <!-- Auth Box (Shown when logged out) -->
+  <div id="authBox" class="box">
+    <strong>Sign In or Create Account</strong><br />
+    <small>Demo accounts: <b>pranika@example.com</b> or <b>arun@example.com</b> (password: <b>1234</b>)</small><br /><br />
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <input type="text" id="authName" placeholder="Name (for Sign Up)" />
+      <input type="email" id="authEmail" placeholder="Email" value="pranika@example.com" />
+      <input type="password" id="authPass" placeholder="Password" value="1234" />
+      <button onclick="auth('/auth/login')">Login</button>
+      <button class="green" onclick="auth('/auth/register')">Register</button>
+    </div>
+  </div>
+
+  <!-- Live Tables (Always visible) -->
+  <div class="box">
+    <strong>Tables (for selected time)</strong>
+    <div id="tables"></div>
+  </div>
+
+  <!-- Protected App Sections (Shown when logged in) -->
+  <div id="appBox" class="hidden">
+    <div class="box">
+      <strong>Book a Table / Set Table Alert</strong><br /><br />
+      <select id="tid" onchange="syncActionBtn()"></select>
+      <input type="number" id="guests" value="2" min="1" max="6" style="width:60px" />
+      <input type="datetime-local" id="slot" onchange="load()" />
+      <button id="bookBtn" onclick="submitTableAction()">Book</button>
+    </div>
+
+    <div class="box">
+      <strong>My Reservations</strong>
+      <div id="bookings"></div>
+    </div>
+
+    <div class="box">
+      <strong>Notifications</strong>
+      <div id="notifs"></div>
+    </div>
+  </div>
+
+  <script>
+    let latestTables = [];
+    const msg = document.getElementById("msg");
+    const tid = document.getElementById("tid");
+    const bookBtn = document.getElementById("bookBtn");
+    const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+    const d = new Date();
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    document.getElementById("slot").value = d.toISOString().slice(0, 16);
+
+    function showMsg(text, isError = false) {
+      msg.className = isError ? "err" : "ok";
+      msg.textContent = text;
+    }
+
+    function syncAuthUI() {
+      const token = localStorage.getItem("token");
+      const name = localStorage.getItem("userName");
+      document.getElementById("authBox").classList.toggle("hidden", !!token);
+      document.getElementById("userBar").classList.toggle("hidden", !token);
+      document.getElementById("appBox").classList.toggle("hidden", !token);
+      if (token) document.getElementById("welcomeText").textContent = `Hi, ${name} `;
+    }
+
+    function syncActionBtn() {
+      const selected = latestTables.find(x => String(x.table_id) === tid.value);
+      if (selected && selected.status === "OCCUPIED") {
+        bookBtn.textContent = "Notify Me When Free";
+        bookBtn.className = "amber";
+      } else {
+        bookBtn.textContent = "Book";
+        bookBtn.className = "";
+      }
+    }
+
+    async function req(url, method = "GET", body = null) {
+      const token = localStorage.getItem("token");
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : null });
+      const data = await res.json();
+      if (res.status === 401 && token) {
+        logout("Session expired. Please log in again.");
+        throw new Error("Session expired");
+      }
+      if (!res.ok) {
+        const errMsg = Array.isArray(data.detail)
+          ? data.detail.map(e => `${e.loc.slice(-1)[0]}: ${e.msg}`).join(", ")
+          : (data.detail || "Request failed");
+        throw new Error(errMsg);
+      }
+      return data;
+    }
+
+    async function auth(endpoint) {
+      try {
+        const body = { email: authEmail.value, password: authPass.value };
+        if (endpoint.endsWith("register")) body.name = authName.value || "Guest";
+        const data = await req(endpoint, "POST", body);
+        localStorage.setItem("token", data.access_token);
+        localStorage.setItem("userName", data.user_name);
+        showMsg(`Welcome, ${data.user_name}!`);
+        syncAuthUI();
+        load();
+      } catch (e) {
+        showMsg(e.message, true);
+      }
+    }
+
+    function logout(note = "Logged out.") {
+      localStorage.removeItem("token");
+      localStorage.removeItem("userName");
+      showMsg(note);
+      syncAuthUI();
+    }
+
+    async function submitTableAction() {
+      const selected = latestTables.find(x => String(x.table_id) === tid.value);
+      try {
+        if (selected && selected.status === "OCCUPIED") {
+          const res = await req("/tables/watch", "POST", {
+            table_id: +tid.value, guests: +guests.value, slot_start: slot.value || null
+          });
+          showMsg(res.message);
+        } else {
+          await req("/reservations", "POST", {
+            table_id: +tid.value, guests: +guests.value, slot_start: slot.value
+          });
+          showMsg("Table booked successfully!");
+        }
+        load();
+      } catch (e) {
+        showMsg(e.message, true);
+      }
+    }
+
+    async function act(id, action) {
+      try {
+        await req(`/reservations/${id}/${action}`, "PATCH");
+        showMsg(`Reservation #${id}: ${action}`);
+        load();
+      } catch (e) {
+        showMsg(e.message, true);
+      }
+    }
+
+    async function load() {
+      const query = slot.value ? `?at_time=${encodeURIComponent(slot.value)}` : "";
+      latestTables = await req(`/tables/availability${query}`);
+
+      tables.innerHTML = latestTables.map(x => `<div class="row">
+        <span><b>${x.table_number}</b> (${x.capacity} seats)</span>
+        <span style="color:${x.status === 'OCCUPIED' ? '#dc2626' : '#16a34a'}">
+          <b>${x.status}</b> ${x.status === "OCCUPIED" ? `(booked until ${time(x.available_at)})` : ""}
+        </span>
+      </div>`).join("");
+
+      if (!localStorage.getItem("token")) return;
+
+      const prevTid = tid.value;
+      tid.innerHTML = latestTables.map(x => {
+        const busy = x.status === "OCCUPIED";
+        const label = busy
+          ? `${x.table_number} (${x.capacity} seats) — Occupied until ${time(x.available_at)} (Notify Me)`
+          : `${x.table_number} (${x.capacity} seats)`;
+        return `<option value="${x.table_id}">${label}</option>`;
+      }).join("");
+
+      if (prevTid && latestTables.some(x => String(x.table_id) === prevTid)) {
+        tid.value = prevTid;
+      }
+      syncActionBtn();
+
+      const b = await req("/my/reservations");
+      bookings.innerHTML = b.length ? b.map(r => `<div class="row">
+        <span>#${r.id} Table ${r.table_id} | <b>${r.status}</b> <small>(${time(r.slot_start)}–${time(r.estimated_end)})</small></span>
+        <span>
+          ${["CONFIRMED", "REMINDED"].includes(r.status) ? `
+            <button class="green" onclick="act(${r.id},'check-in')">Arrived</button>
+            <button onclick="act(${r.id},'cancel')">Cancel</button>
+            <button class="red" onclick="act(${r.id},'emergency-cancel')">Emergency</button>` : ""}
+          ${r.status === "SEATED" ? `<button class="green" onclick="act(${r.id},'complete')">Finish</button>` : ""}
+        </span>
+      </div>`).join("") : "<small>None</small>";
+
+      const n = await req("/my/notifications");
+      notifs.innerHTML = n.length ? n.map(x => `<div class="row">
+        <span><b>[${x.type}]</b> ${x.message}</span><small>${time(x.created_at)}</small>
+      </div>`).join("") : "<small>None</small>";
+    }
+
+    syncAuthUI();
+    load();
+    setInterval(load, 10000);
+  </script>
+</body>
+</html>
